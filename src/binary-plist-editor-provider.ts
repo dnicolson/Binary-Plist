@@ -6,16 +6,18 @@ import * as path from 'path';
 import { isBinaryPlist } from './file';
 import { PlistFileFormat } from './plist-file-format';
 
-interface BinaryPlistCustomDocument extends vscode.CustomDocument {
-  uri: vscode.Uri;
-  tempFileUri?: vscode.Uri;
-  dispose(): void;
+interface OpenBinaryPlistDocument extends vscode.CustomDocument {
+  tempFileUri: vscode.Uri;
+  plistFileFormat: PlistFileFormat;
+  isReload: boolean;
 }
+
+type BinaryPlistCustomDocument = OpenBinaryPlistDocument | (vscode.CustomDocument & { tempFileUri?: undefined });
 
 export class BinaryPlistEditorProvider implements vscode.CustomReadonlyEditorProvider<BinaryPlistCustomDocument> {
   private plistFileFormat: PlistFileFormat;
   private context: vscode.ExtensionContext;
-  private suppressNextOpenMessageFor = new Set<string>();
+  private reloadingParsers = new Map<string, PlistFileFormat>();
 
   constructor(context: vscode.ExtensionContext) {
     this.context = context;
@@ -43,15 +45,24 @@ export class BinaryPlistEditorProvider implements vscode.CustomReadonlyEditorPro
   }
 
   async openCustomDocument(uri: vscode.Uri): Promise<BinaryPlistCustomDocument> {
+    const reloadParser = this.reloadingParsers.get(uri.fsPath);
+    this.reloadingParsers.delete(uri.fsPath);
     if (isBinaryPlist(uri.fsPath, 'plist')) {
-      const xmlContent = await this.plistFileFormat.binaryToXml(uri.fsPath);
+      const plistFileFormat = reloadParser ?? this.plistFileFormat;
+      const xmlContent = await plistFileFormat.binaryToXml(uri.fsPath);
       const base = path.basename(uri.fsPath, path.extname(uri.fsPath));
       const ext = path.extname(uri.fsPath);
       const hash = crypto.createHash('md5').update(uri.fsPath).digest('hex').slice(0, 6);
       const tempName = `${base}.${hash}${ext}`;
       const tempPath = path.join(os.tmpdir(), tempName);
       fs.writeFileSync(tempPath, xmlContent, 'utf8');
-      return {uri, tempFileUri: vscode.Uri.file(tempPath), dispose() {}};
+      return {
+        uri,
+        tempFileUri: vscode.Uri.file(tempPath),
+        plistFileFormat,
+        isReload: reloadParser !== undefined,
+        dispose() {}
+      };
     }
 
     return { uri, dispose() {} };
@@ -61,7 +72,7 @@ export class BinaryPlistEditorProvider implements vscode.CustomReadonlyEditorPro
     if (document.tempFileUri) {
       const openListener = vscode.workspace.onDidOpenTextDocument((openedDoc) => {
         if (openedDoc.uri.fsPath === document.tempFileUri?.fsPath) {
-          if (!this.suppressNextOpenMessageFor.delete(document.uri.fsPath)) {
+          if (!document.isReload) {
             vscode.window.showInformationMessage('Opened binary plist as XML. Edit and save to update the original binary file.');
           }
           this.context.workspaceState.update('openPlistUris', {});
@@ -77,7 +88,7 @@ export class BinaryPlistEditorProvider implements vscode.CustomReadonlyEditorPro
       const saveListener = vscode.workspace.onDidSaveTextDocument(async (savedDoc) => {
         if (savedDoc.uri.fsPath === document.tempFileUri?.fsPath) {
           try {
-            await this.plistFileFormat.xmlToBinary(document.uri.fsPath, savedDoc.getText());
+            await document.plistFileFormat.xmlToBinary(document.uri.fsPath, savedDoc.getText());
           } catch (error) {
             vscode.window.showErrorMessage(`Failed to save binary plist: ${error}`);
             return;
@@ -112,13 +123,13 @@ export class BinaryPlistEditorProvider implements vscode.CustomReadonlyEditorPro
     }
   }
 
-  private async reloadDocument(document: BinaryPlistCustomDocument): Promise<void> {
+  private async reloadDocument(document: OpenBinaryPlistDocument): Promise<void> {
     await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
-    this.suppressNextOpenMessageFor.add(document.uri.fsPath);
+    this.reloadingParsers.set(document.uri.fsPath, document.plistFileFormat);
     try {
       await vscode.commands.executeCommand('vscode.openWith', document.uri, 'binaryPlistEditor.edit');
     } catch (error) {
-      this.suppressNextOpenMessageFor.delete(document.uri.fsPath);
+      this.reloadingParsers.delete(document.uri.fsPath);
       throw error;
     }
   }
