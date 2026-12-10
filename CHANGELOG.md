@@ -1,3 +1,10 @@
+### Version 2.2.0
+
+- Preserve editor state and unsaved changes when switching plist parsers
+- Keep the same parser for open plists until they are closed and reopened
+- Bump bplist-creator and bplist-parser
+- Bump libplist
+
 ### Version 2.1.3
 
 - Bump bplist-creator and bplist-parser
