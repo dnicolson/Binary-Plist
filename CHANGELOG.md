@@ -1,3 +1,10 @@
+### Version 2.3.0
+
+- Improve multiple tab support
+- Bump libplist
+- Bump plist
+- Bump bplist-creator and bplist-parser
+
 ### Version 2.2.0
 
 - Preserve editor state and unsaved changes when switching plist parsers
