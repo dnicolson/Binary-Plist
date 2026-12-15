@@ -9,7 +9,6 @@ import { PlistFileFormat } from './plist-file-format';
 interface OpenBinaryPlistDocument extends vscode.CustomDocument {
   tempFileUri: vscode.Uri;
   plistFileFormat: PlistFileFormat;
-  isReload: boolean;
 }
 
 type BinaryPlistCustomDocument = OpenBinaryPlistDocument | (vscode.CustomDocument & { tempFileUri?: undefined });
@@ -17,7 +16,6 @@ type BinaryPlistCustomDocument = OpenBinaryPlistDocument | (vscode.CustomDocumen
 export class BinaryPlistEditorProvider implements vscode.CustomReadonlyEditorProvider<BinaryPlistCustomDocument> {
   private plistFileFormat: PlistFileFormat;
   private context: vscode.ExtensionContext;
-  private reloadingParsers = new Map<string, PlistFileFormat>();
 
   constructor(context: vscode.ExtensionContext) {
     this.context = context;
@@ -45,10 +43,8 @@ export class BinaryPlistEditorProvider implements vscode.CustomReadonlyEditorPro
   }
 
   async openCustomDocument(uri: vscode.Uri): Promise<BinaryPlistCustomDocument> {
-    const reloadParser = this.reloadingParsers.get(uri.fsPath);
-    this.reloadingParsers.delete(uri.fsPath);
     if (isBinaryPlist(uri.fsPath, 'plist')) {
-      const plistFileFormat = reloadParser ?? this.plistFileFormat;
+      const plistFileFormat = this.plistFileFormat;
       const xmlContent = await plistFileFormat.binaryToXml(uri.fsPath);
       const base = path.basename(uri.fsPath, path.extname(uri.fsPath));
       const ext = path.extname(uri.fsPath);
@@ -60,7 +56,6 @@ export class BinaryPlistEditorProvider implements vscode.CustomReadonlyEditorPro
         uri,
         tempFileUri: vscode.Uri.file(tempPath),
         plistFileFormat,
-        isReload: reloadParser !== undefined,
         dispose() {}
       };
     }
@@ -70,16 +65,13 @@ export class BinaryPlistEditorProvider implements vscode.CustomReadonlyEditorPro
 
   async resolveCustomEditor(document: BinaryPlistCustomDocument): Promise<void> {
     if (document.tempFileUri) {
-      const openListener = vscode.workspace.onDidOpenTextDocument((openedDoc) => {
+      const openListener = vscode.workspace.onDidOpenTextDocument(async (openedDoc) => {
         if (openedDoc.uri.fsPath === document.tempFileUri?.fsPath) {
-          if (!document.isReload) {
-            vscode.window.showInformationMessage('Opened binary plist as XML. Edit and save to update the original binary file.');
-          }
-          this.context.workspaceState.update('openPlistUris', {});
-          let openPlistUris = this.context.workspaceState.get<{ [key: string]: string }>('openPlistUris', {});
+          vscode.window.showInformationMessage('Opened binary plist as XML. Edit and save to update the original binary file.');
+          const openPlistUris = { ...this.context.workspaceState.get<{ [key: string]: string }>('openPlistUris', {}) };
           if (!openPlistUris[document.uri.fsPath]) {
             openPlistUris[document.uri.fsPath] = document.tempFileUri.fsPath;
-            this.context.workspaceState.update('openPlistUris', openPlistUris);
+            await this.context.workspaceState.update('openPlistUris', openPlistUris);
           }
           openListener.dispose();
         }
@@ -94,43 +86,43 @@ export class BinaryPlistEditorProvider implements vscode.CustomReadonlyEditorPro
             return;
           }
 
-          try {
-            await this.reloadDocument(document);
-            vscode.window.showInformationMessage('Binary plist file updated successfully.');
-          } catch (error) {
-            vscode.window.showErrorMessage(`Binary plist saved, but failed to reload: ${error}`);
-          }
+          vscode.window.showInformationMessage('Binary plist file updated successfully.');
         }
       });
 
-      const closeListener = vscode.workspace.onDidCloseTextDocument((closedDoc) => {
+      const closeListener = vscode.workspace.onDidCloseTextDocument(async (closedDoc) => {
         if (closedDoc.uri.fsPath === document.tempFileUri?.fsPath) {
-          let openPlistUris = this.context.workspaceState.get<{ [key: string]: string }>('openPlistUris', {});
+          const openPlistUris = { ...this.context.workspaceState.get<{ [key: string]: string }>('openPlistUris', {}) };
           if (openPlistUris[document.uri.fsPath]) {
             delete openPlistUris[document.uri.fsPath];
-            this.context.workspaceState.update('openPlistUris', openPlistUris);
+            await this.context.workspaceState.update('openPlistUris', openPlistUris);
           }
           saveListener.dispose();
           closeListener.dispose();
         }
       });
 
-      await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+      await this.closeCustomTab(document.uri);
       await vscode.commands.executeCommand('vscode.openWith', document.tempFileUri, 'default');
     } else {
-      await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+      await this.closeCustomTab(document.uri);
       await vscode.commands.executeCommand('vscode.openWith', document.uri, 'default');
     }
   }
 
-  private async reloadDocument(document: OpenBinaryPlistDocument): Promise<void> {
-    await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
-    this.reloadingParsers.set(document.uri.fsPath, document.plistFileFormat);
-    try {
-      await vscode.commands.executeCommand('vscode.openWith', document.uri, 'binaryPlistEditor.edit');
-    } catch (error) {
-      this.reloadingParsers.delete(document.uri.fsPath);
-      throw error;
+  private async closeCustomTab(uri: vscode.Uri): Promise<void> {
+    const uriString = uri.toString();
+    for (const group of vscode.window.tabGroups.all) {
+      for (const tab of group.tabs) {
+        const input = tab.input;
+        if (input instanceof vscode.TabInputCustom && input.viewType === 'binaryPlistEditor.edit' && input.uri.toString() === uriString) {
+          await vscode.window.tabGroups.close(tab);
+          return;
+        }
+      }
     }
+
+    await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
   }
+
 }
