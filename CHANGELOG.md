@@ -1,3 +1,8 @@
+### Version 2.4.0
+
+- Bump libplist
+- Bump plist
+
 ### Version 2.3.0
 
 - Improve multiple tab support
